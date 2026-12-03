@@ -34,7 +34,18 @@ def probe_duration(path: str) -> float:
         ],
         stderr=subprocess.PIPE,
     )
-    return float(out.decode().strip())
+    raw = out.decode().strip()
+    try:
+        dur = float(raw)
+    except ValueError as exc:
+        raise ValueError(
+            "audio conversion produced no samples (check --start / --end against input duration)"
+        ) from exc
+    if dur <= 0:
+        raise ValueError(
+            "audio conversion produced 0s of audio (check --start / --end against input duration)"
+        )
+    return dur
 
 
 def convert_to_wav16k(

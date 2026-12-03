@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import math
 import os
 from pathlib import Path
 import sys
@@ -116,6 +117,19 @@ def _write_output(path: Path, content: str, overwrite: bool) -> None:
         raise
 
 
+def _paths_alias(src: str, dst: str) -> bool:
+    """Return True if dst resolves to the same file as src (including symlinks)."""
+    try:
+        if os.path.exists(dst) and os.path.samefile(src, dst):
+            return True
+    except OSError:
+        pass
+    try:
+        return Path(src).resolve() == Path(dst).resolve()
+    except OSError:
+        return False
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -124,27 +138,42 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"error: input file not found: {args.input}", file=sys.stderr)
         return 1
 
-    if args.output and os.path.exists(args.output) and not args.overwrite:
-        print(
-            f"error: output file already exists (use --overwrite): {args.output}",
-            file=sys.stderr,
-        )
-        return 5
+    if args.output:
+        if _paths_alias(args.input, args.output):
+            print(
+                f"error: refusing to overwrite input file: {args.output}",
+                file=sys.stderr,
+            )
+            return 2
+        if os.path.exists(args.output) and not args.overwrite:
+            print(
+                f"error: output file already exists (use --overwrite): {args.output}",
+                file=sys.stderr,
+            )
+            return 5
 
     if args.names and not os.path.isfile(args.names):
         print(f"error: names file not found: {args.names}", file=sys.stderr)
         return 1
 
-    start = parse_time(args.start) if args.start is not None else None
-    end = parse_time(args.end) if args.end is not None else None
-    if start is not None and start < 0:
-        print("error: --start must be >= 0", file=sys.stderr)
+    try:
+        start = parse_time(args.start) if args.start is not None else None
+        end = parse_time(args.end) if args.end is not None else None
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
         return 2
+
     if end is not None and end <= 0:
         print("error: --end must be > 0", file=sys.stderr)
         return 2
     if start is not None and end is not None and end <= start:
         print("error: --end must be greater than --start", file=sys.stderr)
+        return 2
+    if args.context is not None and (not math.isfinite(args.context) or args.context < 0):
+        print("error: --context must be a finite number >= 0", file=sys.stderr)
+        return 2
+    if not math.isfinite(args.min_speaker_seconds) or args.min_speaker_seconds < 0:
+        print("error: --min-speaker-seconds must be a finite number >= 0", file=sys.stderr)
         return 2
 
     fmt = infer_format(args.format, args.output)
@@ -180,6 +209,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                 file=sys.stderr,
             )
             return 5
+        except OSError as exc:
+            print(f"error: could not write output {args.output}: {exc}", file=sys.stderr)
+            return 4
     else:
         sys.stdout.write(rendered)
 

@@ -1,5 +1,6 @@
 import json
 import numpy as np
+import pytest
 
 from diarscribe.core import (
     Speaker,
@@ -28,6 +29,12 @@ def test_parse_time():
     assert parse_time("10:30") == 630.0
     assert parse_time("1:00:05") == 3605.0
     assert parse_time("12.5") == 12.5
+
+
+@pytest.mark.parametrize("bad", ["abc", "", "-5", "nan", "inf", "1:2:3:4", "1:-2", float("nan"), float("inf")])
+def test_parse_time_rejects_invalid(bad):
+    with pytest.raises(ValueError):
+        parse_time(bad)
 
 
 def test_format_timestamp():
@@ -135,6 +142,23 @@ def test_attribute_words_empty_and_1d_probs_guard():
     assert attribute_words([], [], None, 0.01, {}) == []
     words = attribute_words([("hi", 0.0, 0.2)], [], np.zeros((4,)), 0.01, {})
     assert words == [Word(word="hi", start=0.0, end=0.2, speaker_id=None)]
+
+
+def test_assign_word_probs_fractional_offset_and_trailing_context_exclusion():
+    fs = 0.08
+    # 20 frames (0.00..1.60 s), 2 raw speakers
+    probs = np.zeros((20, 2))
+    probs[0, 0] = 0.90  # frame 0: [0.00, 0.08)
+    probs[1, 1] = 0.90  # frame 1: [0.08, 0.16)
+    probs[14, 1] = 0.95  # frame 14: [1.12, 1.20) -> strictly after excerpt end (0.06 + 1.00 = 1.06)
+    raw_to_idx = {0: 1, 1: 2}
+
+    # Fractional offset 0.06 s (0.75 frames): excerpt word [0.00, 0.01] sits at [0.06, 0.07] -> frame 0 (spk 1),
+    # NOT frame 1 (which rounding offset/fs=0.75 -> 1 would wrongly select).
+    assert assign_word_probs(0.0, 0.01, probs, fs, raw_to_idx, offset=0.06, max_time=1.0) == 1
+
+    # Word touching excerpt end [0.98, 1.15] with max_time=1.0 must NOT bleed into trailing context frame 14.
+    assert assign_word_probs(0.98, 1.15, probs, fs, raw_to_idx, offset=0.06, max_time=1.0) is None
 
 
 def test_formatters():

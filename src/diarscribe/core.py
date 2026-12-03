@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass
 import json
+import math
 from typing import Any
 
 
@@ -40,13 +41,26 @@ class TranscriptResult:
 
 
 def parse_time(value: int | float | str) -> float:
-    """Parse seconds as a number or [[h:]m:]s string into float seconds."""
+    """Parse seconds as a number or [[h:]m:]s string into finite non-negative float seconds."""
+    if isinstance(value, bool):
+        raise ValueError(f"invalid time value: {value!r}")
     if isinstance(value, (int, float)):
-        return float(value)
-    parts = [float(p) for p in str(value).strip().split(":")]
-    sec = 0.0
-    for p in parts:
-        sec = sec * 60.0 + p
+        sec = float(value)
+    else:
+        raw = str(value).strip()
+        if not raw:
+            raise ValueError("empty time value")
+        pieces = raw.split(":")
+        if len(pieces) > 3:
+            raise ValueError(f"invalid time format: {value!r}")
+        parts = [float(p) for p in pieces]
+        if any(not math.isfinite(p) or p < 0 for p in parts):
+            raise ValueError(f"invalid time value: {value!r}")
+        sec = 0.0
+        for p in parts:
+            sec = sec * 60.0 + p
+    if not math.isfinite(sec) or sec < 0:
+        raise ValueError(f"invalid time value: {value!r}")
     return sec
 
 
@@ -144,10 +158,25 @@ def assign_word_probs(
     frame_s: float,
     raw_to_idx: dict[int, int],
     floor: float = 0.05,
+    offset: float = 0.0,
+    max_time: float | None = None,
 ) -> int | None:
-    """Fallback: kept speaker with highest diarizer probability inside [s, e] if >= floor."""
-    a = int(s / frame_s)
-    b = max(a + 1, int(e / frame_s) + 1)
+    """Fallback: kept speaker with highest diarizer probability inside [s, e] if >= floor.
+
+    Applies continuous `offset` before converting to diarizer frame indices and excludes
+    frames beyond `offset + max_time` when `max_time` is given (preventing trailing-context bleed).
+    """
+    eff_s = max(0.0, s)
+    eff_e = min(e, max_time) if max_time is not None else e
+    if max_time is not None and eff_s >= max_time:
+        return None
+    a = int((offset + eff_s) / frame_s)
+    b = max(a + 1, int((offset + max(eff_s, eff_e)) / frame_s) + 1)
+    if max_time is not None:
+        limit = int(math.ceil((offset + max_time) / frame_s))
+        b = min(b, limit)
+    if a >= b:
+        return None
     win = probs[a:b]
     if not len(win):
         return None
@@ -196,6 +225,8 @@ def attribute_words(
     probs: Any,
     frame_s: float,
     raw_to_idx: dict[int, int],
+    offset: float = 0.0,
+    max_time: float | None = None,
 ) -> list[Word]:
     """Assign each word to a speaker using head-span overlap -> prob fallback -> nearest segment."""
     out: list[Word] = []
@@ -204,7 +235,9 @@ def attribute_words(
         hs, he = head_span(s, e)
         spk = assign_word(hs, he, segments, near=0.0, prefer=prev)
         if spk is None and probs is not None and getattr(probs, "ndim", 0) == 2 and len(probs):
-            spk = assign_word_probs(hs, he, probs, frame_s, raw_to_idx)
+            spk = assign_word_probs(
+                hs, he, probs, frame_s, raw_to_idx, offset=offset, max_time=max_time
+            )
         if spk is None:
             spk = assign_word(s, e, segments)
         out.append(Word(word=w, start=round(s, 3), end=round(e, 3), speaker_id=spk))

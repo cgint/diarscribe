@@ -1,8 +1,8 @@
 # diarscribe
 
-Local, offline speaker-attributed speech-to-text CLI for Apple Silicon (MLX).
+Local speaker-attributed speech-to-text CLI for Apple Silicon (MLX).
 
-Combines **Parakeet Ultra** (`selcukkubur/parakeet-ultra-mlx`) for fast, word-timestamped ASR with **Nemotron-3-Diarization** (`mlx-community/Nemotron-3-Diarization`) for globally consistent speaker detection — simple input, clean output, zero cloud calls.
+Combines **Parakeet Ultra** (`selcukkubur/parakeet-ultra-mlx`) for fast, word-timestamped ASR with **Nemotron-3-Diarization** (`mlx-community/Nemotron-3-Diarization`) for globally consistent speaker detection — simple input, clean output, local on-device inference.
 
 ## Requirements
 
@@ -23,7 +23,10 @@ uv run diarscribe --help
 uv tool install .
 ```
 
-> First run downloads the MLX model weights from Hugging Face into your local cache. Subsequent runs work fully offline.
+> First run downloads the MLX model weights from Hugging Face into your local cache. For strictly offline runs using cached weights (skipping Hugging Face hub checks), set `HF_HUB_OFFLINE=1`:
+> ```bash
+> HF_HUB_OFFLINE=1 diarscribe meeting.m4a
+> ```
 
 ## Usage
 
@@ -79,6 +82,7 @@ diarscribe meeting.m4a --start 10:30 --end 12:00 -o clip.md
 
 - **Apple Silicon only** (MLX; run one process at a time).
 - **Up to 8 speakers** (Nemotron-3-Diarization limit); labels are `Speaker 1..N` by first appearance unless `--names` is given.
+- **Sliced runs (`--start` / `--end`):** timestamps and speaker numbers (`Speaker 1..N`) are excerpt-relative, and `--min-speaker-seconds` measures total speech inside the excerpt (so speaker order or visibility can differ across slices).
 - **Overlapping speech:** each word is assigned to one speaker (previous speaker wins ties).
 
 ## Development
@@ -94,5 +98,5 @@ Code is licensed under the [MIT License](LICENSE).
 
 Upstream models and libraries are governed by their own licenses:
 - ASR: `selcukkubur/parakeet-ultra-mlx` (MLX conversion of `moondream/parakeet-ultra`, CC-BY-4.0)
-- Diarization: `mlx-community/Nemotron-3-Diarization` (MLX conversion of `nvidia/Nemotron-3-Diarization`)
+- Diarization: `mlx-community/Nemotron-3-Diarization` (MLX conversion of `nvidia/Nemotron-3-Diarization`, OpenMDW-1.1)
 - Runtime: [`mlx-audio`](https://github.com/Blaizzy/mlx-audio) & Apple MLX

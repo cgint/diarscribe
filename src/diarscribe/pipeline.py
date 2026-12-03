@@ -143,13 +143,19 @@ def run_pipeline(input_path: str, config: PipelineConfig | None = None) -> Trans
 
     if offset > 0 or slicing:
         raw_segs = crop_shift(raw_segs, offset, dur)
-        start_frame = int(round(offset / frame_s))
-        probs = probs[start_frame:]
 
     raw_to_idx, kept_segs = order_speakers(raw_segs, min_seconds=cfg.min_speaker_seconds)
     names = load_names(cfg.names_path, len(raw_to_idx))
     speakers = [Speaker(id=i, name=names[i]) for i in range(1, len(raw_to_idx) + 1)]
-    words = attribute_words(raw_words, kept_segs, probs, frame_s, raw_to_idx)
+    words = attribute_words(
+        raw_words,
+        kept_segs,
+        probs,
+        frame_s,
+        raw_to_idx,
+        offset=offset,
+        max_time=dur,
+    )
     turns = group_turns(words, names)
 
     segments = [
