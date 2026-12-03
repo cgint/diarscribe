@@ -9,7 +9,6 @@ keywords = ["speech-to-text", "asr", "diarization", "parakeet", "mlx", "apple-si
 classifiers = [
     "Development Status :: 4 - Beta",
     "Environment :: Console",
-    "License :: OSI Approved :: MIT License",
     "Operating System :: MacOS",
     "Programming Language :: Python :: 3.11",
     "Topic :: Multimedia :: Sound/Audio :: Speech",

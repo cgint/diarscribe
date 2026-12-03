@@ -18,10 +18,15 @@ def _find_bin(name: str) -> str:
     raise FileNotFoundError(f"{name} not found in PATH (install via: brew install ffmpeg)")
 
 
+def _last_stderr_line(stderr: str) -> str:
+    lines = [line.strip() for line in stderr.splitlines() if line.strip()]
+    return lines[-1] if lines else "unknown error"
+
+
 def probe_duration(path: str) -> float:
     """Return media duration in seconds using ffprobe."""
     ffprobe = _find_bin("ffprobe")
-    out = subprocess.check_output(
+    proc = subprocess.run(
         [
             ffprobe,
             "-v",
@@ -32,9 +37,12 @@ def probe_duration(path: str) -> float:
             "csv=p=0",
             path,
         ],
-        stderr=subprocess.PIPE,
+        capture_output=True,
+        text=True,
     )
-    raw = out.decode().strip()
+    if proc.returncode != 0:
+        raise RuntimeError(f"ffprobe failed: {_last_stderr_line(proc.stderr)}")
+    raw = proc.stdout.strip()
     try:
         dur = float(raw)
     except ValueError as exc:
@@ -58,8 +66,10 @@ def convert_to_wav16k(
     ffmpeg = _find_bin("ffmpeg")
     cmd = [ffmpeg, "-loglevel", "error", "-y"]
     if start is not None and start > 0:
-        cmd.extend(["-ss", str(start)])
+        cmd.extend(["-ss", f"{start:.6f}"])
     if end is not None:
-        cmd.extend(["-to", str(end)])
+        cmd.extend(["-to", f"{end:.6f}"])
     cmd.extend(["-i", src, "-vn", "-ac", "1", "-ar", "16000", dst])
-    subprocess.check_call(cmd)
+    proc = subprocess.run(cmd, capture_output=True, text=True)
+    if proc.returncode != 0:
+        raise RuntimeError(f"ffmpeg failed: {_last_stderr_line(proc.stderr)}")

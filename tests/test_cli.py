@@ -1,5 +1,7 @@
 import json
 import math
+import os
+import stat
 import struct
 import wave
 from pathlib import Path
@@ -7,9 +9,10 @@ from unittest.mock import patch
 
 import pytest
 
+from diarscribe import __version__
 from diarscribe.audio import convert_to_wav16k, probe_duration
 from diarscribe.cli import infer_format, main
-from diarscribe.core import Speaker, TranscriptResult, Turn, Word
+from diarscribe.core import Speaker, TranscriptResult, Turn, Word, format_json, format_markdown, format_text
 
 
 def _write_sine_wav(path: Path, seconds: float = 0.5, rate: int = 44100) -> None:
@@ -141,7 +144,7 @@ def test_cli_version(capsys):
     with pytest.raises(SystemExit) as exc:
         main(["--version"])
     assert exc.value.code == 0
-    assert "diarscribe 0.1.0" in capsys.readouterr().out
+    assert f"diarscribe {__version__}" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize(
@@ -198,7 +201,64 @@ def test_cli_output_oserror_exits_4(tmp_path, capsys):
     src.write_bytes(b"RIFF")
     out_dir = tmp_path / "existing_dir"
     out_dir.mkdir()
-    with patch("diarscribe.cli.run_pipeline", return_value=_fake_result()):
+    with patch("diarscribe.cli.run_pipeline") as mock_pipe:
         rc = main([str(src), "-o", str(out_dir), "--overwrite", "--quiet"])
     assert rc == 4
-    assert "could not write output" in capsys.readouterr().err.lower()
+    mock_pipe.assert_not_called()
+    assert "directory" in capsys.readouterr().err.lower()
+
+
+def test_cli_invalid_names_fails_before_inference(tmp_path, capsys):
+    src = tmp_path / "in.wav"
+    src.write_bytes(b"RIFF")
+    bad_json = tmp_path / "bad.json"
+    bad_json.write_text("{not json", encoding="utf-8")
+    with patch("diarscribe.cli.run_pipeline") as mock_pipe:
+        assert main([str(src), "--names", str(bad_json)]) == 2
+        mock_pipe.assert_not_called()
+    assert "invalid json" in capsys.readouterr().err.lower()
+
+    bad_key = tmp_path / "bad_key.json"
+    bad_key.write_text(json.dumps({"Speaker 1": "Alice"}), encoding="utf-8")
+    with patch("diarscribe.cli.run_pipeline") as mock_pipe:
+        assert main([str(src), "--names", str(bad_key)]) == 2
+        mock_pipe.assert_not_called()
+    assert "invalid speaker key" in capsys.readouterr().err.lower()
+
+
+def test_cli_hardlink_fallback_and_umask_mode(tmp_path):
+    src = tmp_path / "in.wav"
+    src.write_bytes(b"RIFF")
+    out_file = tmp_path / "out.md"
+
+    with (
+        patch("diarscribe.cli.run_pipeline", return_value=_fake_result()),
+        patch("diarscribe.cli.os.link", side_effect=OSError("Operation not supported")),
+    ):
+        rc = main([str(src), "-o", str(out_file), "--quiet"])
+    assert rc == 0
+    assert "Hello world." in out_file.read_text(encoding="utf-8")
+
+    # Verify umask-respecting mode on normal write (not 0o600 when umask allows group/other read)
+    out2 = tmp_path / "out2.md"
+    with patch("diarscribe.cli.run_pipeline", return_value=_fake_result()):
+        rc2 = main([str(src), "-o", str(out2), "--quiet"])
+    assert rc2 == 0
+    u = os.umask(0)
+    os.umask(u)
+    assert stat.S_IMODE(out2.stat().st_mode) == (0o666 & ~u)
+
+
+def test_audio_tiny_start_avoids_scientific_notation(tmp_path):
+    src = tmp_path / "tone.wav"
+    dst = tmp_path / "tiny_start.wav"
+    _write_sine_wav(src, seconds=0.5, rate=16000)
+    convert_to_wav16k(str(src), str(dst), start=0.00001)
+    assert 0.45 <= probe_duration(str(dst)) <= 0.55
+
+
+def test_empty_transcript_formatters():
+    empty = TranscriptResult(meta={"duration": 1.0}, speakers=[], turns=[], segments=[], words=[])
+    assert format_markdown(empty) == ""
+    assert format_text(empty) == ""
+    assert json.loads(format_json(empty))["turns"] == []

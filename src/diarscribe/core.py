@@ -203,19 +203,39 @@ def crop_shift(
     return out
 
 
-def load_names(path: str | None, count: int) -> dict[int, str]:
-    """Load optional speaker names JSON (list or {'1': 'Name'} / {'S1': 'Name'})."""
-    names: dict[int, str] = {}
-    if path:
+def parse_names_file(path: str) -> dict[int, str]:
+    """Load and validate a speaker names JSON file (list or {'1': 'Name'} / {'S1': 'Name'})."""
+    try:
         with open(path, encoding="utf-8") as fh:
             raw = json.load(fh)
-        if isinstance(raw, list):
-            names = {i + 1: str(v) for i, v in enumerate(raw)}
-        elif isinstance(raw, dict):
-            for k, v in raw.items():
-                names[int(str(k).lstrip("Ss"))] = str(v)
-        else:
-            raise ValueError("names JSON must be a list or object")
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"invalid JSON in names file {path}: {exc.msg}") from exc
+
+    names: dict[int, str] = {}
+    if isinstance(raw, list):
+        names = {i + 1: str(v) for i, v in enumerate(raw)}
+    elif isinstance(raw, dict):
+        for k, v in raw.items():
+            key_str = str(k).strip()
+            if key_str.startswith(("S", "s")) and key_str[1:].isdigit():
+                idx = int(key_str[1:])
+            elif key_str.isdigit():
+                idx = int(key_str)
+            else:
+                raise ValueError(
+                    f"invalid speaker key {k!r} in {path} (expected integer like '1' or 'S1')"
+                )
+            if idx < 1:
+                raise ValueError(f"speaker key must be >= 1 in {path}, got {k!r}")
+            names[idx] = str(v)
+    else:
+        raise ValueError("names JSON must be a list or object")
+    return names
+
+
+def load_names(path: str | None, count: int) -> dict[int, str]:
+    """Load optional speaker names JSON and fill missing entries with 'Speaker k'."""
+    names = parse_names_file(path) if path else {}
     return {i: names.get(i, f"Speaker {i}") for i in range(1, count + 1)}
 
 

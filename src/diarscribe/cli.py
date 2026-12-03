@@ -11,7 +11,7 @@ import tempfile
 from typing import Sequence
 
 from diarscribe import __version__
-from diarscribe.core import format_json, format_markdown, format_text, parse_time
+from diarscribe.core import format_json, format_markdown, format_text, parse_names_file, parse_time
 from diarscribe.pipeline import PipelineConfig, run_pipeline
 
 _EXT_TO_FORMAT = {
@@ -100,17 +100,50 @@ def build_parser() -> argparse.ArgumentParser:
     return p
 
 
+def _umask_file_mode() -> int:
+    u = os.umask(0)
+    os.umask(u)
+    return 0o666 & ~u
+
+
+def _check_output_target(path: Path) -> str | None:
+    """Pre-flight check on output path before running inference; returns error message or None."""
+    if path.is_dir():
+        return f"output path is a directory: {path}"
+    cur = path.parent
+    while not cur.exists():
+        parent = cur.parent
+        if parent == cur:
+            break
+        cur = parent
+    if not cur.is_dir():
+        return f"output parent is not a directory: {cur}"
+    if not os.access(cur, os.W_OK | os.X_OK):
+        return f"output directory is not writable: {cur}"
+    return None
+
+
 def _write_output(path: Path, content: str, overwrite: bool) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
+    mode = _umask_file_mode()
     fd, tmp_name = tempfile.mkstemp(prefix=".diarscribe_", dir=str(path.parent))
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             fh.write(content)
+        os.chmod(tmp_name, mode)
         if overwrite:
             os.replace(tmp_name, path)
         else:
-            os.link(tmp_name, path)
-            os.unlink(tmp_name)
+            try:
+                os.link(tmp_name, path)
+                os.unlink(tmp_name)
+            except FileExistsError:
+                raise
+            except OSError:
+                # Fallback for filesystems that do not support hardlinks (e.g. exFAT/FAT).
+                with open(path, "x", encoding="utf-8") as fh:
+                    fh.write(content)
+                os.unlink(tmp_name)
     except Exception:
         if os.path.exists(tmp_name):
             os.unlink(tmp_name)
@@ -145,6 +178,10 @@ def main(argv: Sequence[str] | None = None) -> int:
                 file=sys.stderr,
             )
             return 2
+        out_err = _check_output_target(Path(args.output))
+        if out_err:
+            print(f"error: {out_err}", file=sys.stderr)
+            return 4
         if os.path.exists(args.output) and not args.overwrite:
             print(
                 f"error: output file already exists (use --overwrite): {args.output}",
@@ -152,9 +189,15 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
             return 5
 
-    if args.names and not os.path.isfile(args.names):
-        print(f"error: names file not found: {args.names}", file=sys.stderr)
-        return 1
+    if args.names:
+        if not os.path.isfile(args.names):
+            print(f"error: names file not found: {args.names}", file=sys.stderr)
+            return 1
+        try:
+            parse_names_file(args.names)
+        except ValueError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
 
     try:
         start = parse_time(args.start) if args.start is not None else None

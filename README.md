@@ -13,17 +13,16 @@ Combines **Parakeet Ultra** (`selcukkubur/parakeet-ultra-mlx`) for fast, word-ti
 ## Install
 
 ```bash
+# Install directly from GitHub as a uv tool (requires git)
+uv tool install git+https://github.com/cgint/diarscribe.git
+
+# Or clone and run with the pinned lockfile (most reproducible)
 git clone https://github.com/cgint/diarscribe.git
 cd diarscribe
-
-# Run directly with uv
 uv run diarscribe --help
-
-# Or install globally on PATH as a uv tool
-uv tool install .
 ```
 
-> First run downloads the MLX model weights from Hugging Face into your local cache. For strictly offline runs using cached weights (skipping Hugging Face hub checks), set `HF_HUB_OFFLINE=1`:
+> First run downloads ~1.5 GB of MLX model weights from Hugging Face into your local cache. For strictly offline runs using cached weights (skipping Hugging Face hub checks), set `HF_HUB_OFFLINE=1`:
 > ```bash
 > HF_HUB_OFFLINE=1 diarscribe meeting.m4a
 > ```
@@ -51,7 +50,7 @@ diarscribe meeting.m4a --start 10:30 --end 12:00 -o clip.md
 |---|---|---|
 | `-o, --output PATH` | stdout | Output file path (format inferred from extension if `--format` omitted) |
 | `-f, --format {md,txt,json}` | `md` | Output format |
-| `--names PATH` | — | JSON list (`["Alice", "Bob"]`) or map (`{"1": "Alice"}`) |
+| `--names PATH` | — | JSON list (`["Alice", "Bob"]`) or map (`{"1": "Alice"}` / `{"S1": "Alice"}`) |
 | `--start TIME` | — | Slice start (`seconds` or `[h:]m:s`) |
 | `--end TIME` | — | Slice end (`seconds` or `[h:]m:s`) |
 | `--context SECONDS` | `300` (slice) / `0` (full) | Extra audio before/after a slice for diarization |
@@ -69,7 +68,17 @@ diarscribe meeting.m4a --start 10:30 --end 12:00 -o clip.md
   **[00:04] Speaker 2:** Sounds good.
   ```
 - **`txt`**: `[00:00] Speaker 1: Hello everyone, let's get started.`
-- **`json`**: `meta`, `speakers`, `turns`, `segments`, and word-level timestamps (`words`).
+- **`json`**: `meta`, `speakers`, `turns`, `segments`, and word-level timestamps (`words`). Words with no speaker match are labelled `Unknown` (or `speaker_id: null` in JSON).
+
+### Exit codes
+
+| Code | Meaning |
+|---|---|
+| `0` | Success |
+| `1` | Input file or `--names` file not found |
+| `2` | Invalid arguments, invalid `--names` JSON, or `-o` aliases input |
+| `4` | Audio conversion, inference, or output write error |
+| `5` | Output file already exists (without `--overwrite`) |
 
 ## How it works
 
@@ -97,6 +106,6 @@ uv run pytest -v
 Code is licensed under the [MIT License](LICENSE).
 
 Upstream models and libraries are governed by their own licenses:
-- ASR: `selcukkubur/parakeet-ultra-mlx` (MLX conversion of `moondream/parakeet-ultra`, CC-BY-4.0)
-- Diarization: `mlx-community/Nemotron-3-Diarization` (MLX conversion of `nvidia/Nemotron-3-Diarization`, OpenMDW-1.1)
-- Runtime: [`mlx-audio`](https://github.com/Blaizzy/mlx-audio) & Apple MLX
+- ASR: `selcukkubur/parakeet-ultra-mlx`, an MLX conversion of `moondream/parakeet-ultra` (licensed under [CC-BY-4.0](https://creativecommons.org/licenses/by/4.0/))
+- Diarization: `mlx-community/Nemotron-3-Diarization`, an MLX conversion of `nvidia/Nemotron-3-Diarization` (OpenMDW-1.1)
+- Runtime: [`mlx-audio`](https://github.com/Blaizzy/mlx-audio) & Apple MLX (requires Python 3.11 for the pinned `mlx==0.32.4` + `mlx-audio` commit)

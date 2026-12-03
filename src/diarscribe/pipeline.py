@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import os
+import platform
 import resource
 import sys
 import tempfile
@@ -84,8 +85,14 @@ def _run_diarization(
     t0 = time.time()
     model = load(model_id)
     result = model.generate(wav_path, threshold=threshold)
+    # _processor_config is an internal attribute of mlx-audio's pinned Sortformer model.
+    proc_cfg = getattr(model, "_processor_config", None)
+    if proc_cfg is None:
+        raise RuntimeError(
+            "unexpected mlx-audio diarization model interface (missing _processor_config)"
+        )
     frame_s = (
-        model._processor_config.hop_length
+        proc_cfg.hop_length
         / model.sample_rate
         * model.config.output_subsampling_factor
     )
@@ -101,6 +108,8 @@ def _run_diarization(
 
 def run_pipeline(input_path: str, config: PipelineConfig | None = None) -> TranscriptResult:
     """Transcribe and diarize any audio/video file locally on Apple Silicon (MLX)."""
+    if sys.platform != "darwin" or platform.machine() != "arm64":
+        raise RuntimeError("diarscribe requires macOS on Apple Silicon (MLX)")
     cfg = config or PipelineConfig()
     asr_id = ASR_MODELS.get(cfg.asr_model, cfg.asr_model)
     slicing = (cfg.start is not None and cfg.start > 0) or cfg.end is not None
