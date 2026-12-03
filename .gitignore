@@ -6,7 +6,16 @@ dist/
 build/
 *.egg-info/
 .DS_Store
+.env
+.env.*
+.vscode/
+.idea/
 *.wav
 *.m4a
 *.mp3
 *.mp4
+*.ogg
+*.flac
+*.webm
+*.mkv
+*.mov
