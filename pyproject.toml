@@ -1,0 +1,30 @@
+[project]
+name = "diarscribe"
+version = "0.1.0"
+description = "Local speaker-attributed speech-to-text (Parakeet Ultra + Nemotron-3-Diarization on MLX)"
+readme = "README.md"
+requires-python = ">=3.11,<3.12"
+dependencies = [
+    "mlx==0.32.4",
+    "mlx-audio[stt] @ git+https://github.com/Blaizzy/mlx-audio.git@92decb7577878ef8e9274c1a7e33084760be03aa",
+    "numpy",
+]
+
+[project.scripts]
+diarscribe = "diarscribe.cli:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.metadata]
+allow-direct-references = true
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/diarscribe"]
+
+[dependency-groups]
+dev = ["pytest>=8"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

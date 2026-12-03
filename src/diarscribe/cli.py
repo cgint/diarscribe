@@ -1,0 +1,149 @@
+"""CLI entrypoint for diarscribe."""
+
+from __future__ import annotations
+
+import argparse
+import os
+from pathlib import Path
+import sys
+from typing import Sequence
+
+from diarscribe.core import format_json, format_markdown, format_text, parse_time
+from diarscribe.pipeline import PipelineConfig, run_pipeline
+
+_EXT_TO_FORMAT = {
+    ".json": "json",
+    ".txt": "txt",
+    ".md": "md",
+    ".markdown": "md",
+}
+
+
+def infer_format(explicit: str | None, output_path: str | None) -> str:
+    if explicit:
+        return explicit
+    if output_path:
+        ext = Path(output_path).suffix.lower()
+        if ext in _EXT_TO_FORMAT:
+            return _EXT_TO_FORMAT[ext]
+    return "md"
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(
+        prog="diarscribe",
+        description="Local speaker-attributed transcription (Parakeet Ultra + Nemotron-3-Diarization on MLX).",
+    )
+    p.add_argument("input", help="Input audio/video file (any format ffmpeg supports)")
+    p.add_argument(
+        "-o",
+        "--output",
+        help="Output file path (default: stdout). Format is inferred from extension if --format is omitted.",
+    )
+    p.add_argument(
+        "-f",
+        "--format",
+        choices=("md", "txt", "json"),
+        default=None,
+        help="Output format: md (default), txt, or json",
+    )
+    p.add_argument(
+        "--names",
+        help='Optional JSON file mapping speakers: ["Alice", "Bob"] or {"1": "Alice"}',
+    )
+    p.add_argument(
+        "--start",
+        default=None,
+        help="Optional slice start time (seconds or [h:]m:s)",
+    )
+    p.add_argument(
+        "--end",
+        default=None,
+        help="Optional slice end time (seconds or [h:]m:s)",
+    )
+    p.add_argument(
+        "--context",
+        type=float,
+        default=None,
+        help="Extra seconds around slice for diarization context (default: 300 when slicing, 0 otherwise)",
+    )
+    p.add_argument(
+        "--min-speaker-seconds",
+        type=float,
+        default=1.0,
+        help="Drop spurious speakers with less total speech than this (default: 1.0)",
+    )
+    p.add_argument(
+        "--asr",
+        default="ultra",
+        help="ASR model: ultra (default, Parakeet Ultra MLX), v3, or any mlx-audio Parakeet repo id",
+    )
+    p.add_argument(
+        "--overwrite",
+        action="store_true",
+        help="Allow overwriting an existing --output file",
+    )
+    p.add_argument(
+        "-q",
+        "--quiet",
+        action="store_true",
+        help="Suppress progress messages on stderr",
+    )
+    return p
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+
+    if not os.path.isfile(args.input):
+        print(f"error: input file not found: {args.input}", file=sys.stderr)
+        return 1
+
+    if args.output and os.path.exists(args.output) and not args.overwrite:
+        print(
+            f"error: output file already exists (use --overwrite): {args.output}",
+            file=sys.stderr,
+        )
+        return 5
+
+    if args.names and not os.path.isfile(args.names):
+        print(f"error: names file not found: {args.names}", file=sys.stderr)
+        return 1
+
+    fmt = infer_format(args.format, args.output)
+    cfg = PipelineConfig(
+        asr_model=args.asr,
+        min_speaker_seconds=args.min_speaker_seconds,
+        start=parse_time(args.start) if args.start is not None else None,
+        end=parse_time(args.end) if args.end is not None else None,
+        context=args.context,
+        names_path=args.names,
+        quiet=args.quiet,
+    )
+
+    try:
+        result = run_pipeline(args.input, cfg)
+    except Exception as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 4
+
+    if fmt == "json":
+        rendered = format_json(result)
+    elif fmt == "txt":
+        rendered = format_text(result)
+    else:
+        rendered = format_markdown(result)
+
+    if args.output:
+        out_path = Path(args.output)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(rendered, encoding="utf-8")
+    else:
+        sys.stdout.write(rendered)
+
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
