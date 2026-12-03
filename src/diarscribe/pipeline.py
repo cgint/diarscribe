@@ -93,7 +93,9 @@ def _run_diarization(
         {"s": float(s.start), "e": float(s.end), "spk": int(s.speaker)}
         for s in result.segments
     ]
-    probs = np.array(result.speaker_probs).squeeze()
+    probs = np.asarray(result.speaker_probs)
+    if probs.ndim == 3:
+        probs = probs[0]
     return segs, probs, float(frame_s), round(time.time() - t0, 2)
 
 

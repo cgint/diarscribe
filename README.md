@@ -13,7 +13,7 @@ Combines **Parakeet Ultra** (`selcukkubur/parakeet-ultra-mlx`) for fast, word-ti
 ## Install
 
 ```bash
-git clone https://github.com/<your-user>/diarscribe.git
+git clone https://github.com/cgint/diarscribe.git
 cd diarscribe
 
 # Run directly with uv

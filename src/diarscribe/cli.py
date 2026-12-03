@@ -6,8 +6,10 @@ import argparse
 import os
 from pathlib import Path
 import sys
+import tempfile
 from typing import Sequence
 
+from diarscribe import __version__
 from diarscribe.core import format_json, format_markdown, format_text, parse_time
 from diarscribe.pipeline import PipelineConfig, run_pipeline
 
@@ -89,7 +91,29 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Suppress progress messages on stderr",
     )
+    p.add_argument(
+        "--version",
+        action="version",
+        version=f"%(prog)s {__version__}",
+    )
     return p
+
+
+def _write_output(path: Path, content: str, overwrite: bool) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=".diarscribe_", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(content)
+        if overwrite:
+            os.replace(tmp_name, path)
+        else:
+            os.link(tmp_name, path)
+            os.unlink(tmp_name)
+    except Exception:
+        if os.path.exists(tmp_name):
+            os.unlink(tmp_name)
+        raise
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -111,12 +135,24 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"error: names file not found: {args.names}", file=sys.stderr)
         return 1
 
+    start = parse_time(args.start) if args.start is not None else None
+    end = parse_time(args.end) if args.end is not None else None
+    if start is not None and start < 0:
+        print("error: --start must be >= 0", file=sys.stderr)
+        return 2
+    if end is not None and end <= 0:
+        print("error: --end must be > 0", file=sys.stderr)
+        return 2
+    if start is not None and end is not None and end <= start:
+        print("error: --end must be greater than --start", file=sys.stderr)
+        return 2
+
     fmt = infer_format(args.format, args.output)
     cfg = PipelineConfig(
         asr_model=args.asr,
         min_speaker_seconds=args.min_speaker_seconds,
-        start=parse_time(args.start) if args.start is not None else None,
-        end=parse_time(args.end) if args.end is not None else None,
+        start=start,
+        end=end,
         context=args.context,
         names_path=args.names,
         quiet=args.quiet,
@@ -136,9 +172,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         rendered = format_markdown(result)
 
     if args.output:
-        out_path = Path(args.output)
-        out_path.parent.mkdir(parents=True, exist_ok=True)
-        out_path.write_text(rendered, encoding="utf-8")
+        try:
+            _write_output(Path(args.output), rendered, overwrite=args.overwrite)
+        except FileExistsError:
+            print(
+                f"error: output file already exists (use --overwrite): {args.output}",
+                file=sys.stderr,
+            )
+            return 5
     else:
         sys.stdout.write(rendered)
 

@@ -95,3 +95,17 @@ def test_cli_output_file_and_no_clobber(tmp_path, capsys):
         # With --overwrite succeeds
         rc3 = main([str(src), "-o", str(out_file), "--overwrite", "--quiet"])
         assert rc3 == 0
+
+
+def test_cli_invalid_time_range_exits_2(tmp_path, capsys):
+    src = tmp_path / "in.wav"
+    src.write_bytes(b"RIFF")
+    assert main([str(src), "--start", "10", "--end", "5"]) == 2
+    assert "--end" in capsys.readouterr().err
+
+
+def test_cli_version(capsys):
+    with pytest.raises(SystemExit) as exc:
+        main(["--version"])
+    assert exc.value.code == 0
+    assert "diarscribe 0.1.0" in capsys.readouterr().out

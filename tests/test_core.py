@@ -131,6 +131,12 @@ def test_group_turns_handles_unlabelled_words():
     assert turns == [Turn(speaker_id=None, speaker="Unknown", start=0.0, end=0.3, text="hmm")]
 
 
+def test_attribute_words_empty_and_1d_probs_guard():
+    assert attribute_words([], [], None, 0.01, {}) == []
+    words = attribute_words([("hi", 0.0, 0.2)], [], np.zeros((4,)), 0.01, {})
+    assert words == [Word(word="hi", start=0.0, end=0.2, speaker_id=None)]
+
+
 def test_formatters():
     result = TranscriptResult(
         meta={"source": "clip.m4a", "duration": 3.0},

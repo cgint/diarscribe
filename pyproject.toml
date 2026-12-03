@@ -23,6 +23,10 @@ dependencies = [
 [project.scripts]
 diarscribe = "diarscribe.cli:main"
 
+[project.urls]
+Homepage = "https://github.com/cgint/diarscribe"
+Repository = "https://github.com/cgint/diarscribe"
+
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"

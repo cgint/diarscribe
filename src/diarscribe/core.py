@@ -203,7 +203,7 @@ def attribute_words(
     for w, s, e in raw_words:
         hs, he = head_span(s, e)
         spk = assign_word(hs, he, segments, near=0.0, prefer=prev)
-        if spk is None and probs is not None and len(probs):
+        if spk is None and probs is not None and getattr(probs, "ndim", 0) == 2 and len(probs):
             spk = assign_word_probs(hs, he, probs, frame_s, raw_to_idx)
         if spk is None:
             spk = assign_word(s, e, segments)
