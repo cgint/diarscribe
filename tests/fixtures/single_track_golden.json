@@ -1,0 +1,96 @@
+{
+  "meta": {
+    "source": "call.wav",
+    "duration": 4.0,
+    "asr": "selcukkubur/parakeet-ultra-mlx",
+    "diarization": "mlx-community/Nemotron-3-Diarization",
+    "secs_asr": 0.3,
+    "secs_diarization": 0.2,
+    "speakers": 2,
+    "words": 7,
+    "unlabelled_words": 0,
+    "peak_rss_gib": 1.0
+  },
+  "speakers": [
+    {
+      "id": 1,
+      "name": "Speaker 1"
+    },
+    {
+      "id": 2,
+      "name": "Speaker 2"
+    }
+  ],
+  "turns": [
+    {
+      "speaker_id": 1,
+      "speaker": "Speaker 1",
+      "start": 0.1,
+      "end": 1.6,
+      "text": "Hello everyone. Größe, café!"
+    },
+    {
+      "speaker_id": 2,
+      "speaker": "Speaker 2",
+      "start": 2.0,
+      "end": 3.95,
+      "text": "Hi there. hmm"
+    }
+  ],
+  "segments": [
+    {
+      "start": 0.0,
+      "end": 1.8,
+      "speaker_id": 1
+    },
+    {
+      "start": 1.9,
+      "end": 3.0,
+      "speaker_id": 2
+    }
+  ],
+  "words": [
+    {
+      "word": "Hello",
+      "start": 0.1,
+      "end": 0.4,
+      "speaker_id": 1
+    },
+    {
+      "word": "everyone.",
+      "start": 0.5,
+      "end": 0.9,
+      "speaker_id": 1
+    },
+    {
+      "word": "Größe,",
+      "start": 1.0,
+      "end": 1.3,
+      "speaker_id": 1
+    },
+    {
+      "word": "café!",
+      "start": 1.35,
+      "end": 1.6,
+      "speaker_id": 1
+    },
+    {
+      "word": "Hi",
+      "start": 2.0,
+      "end": 2.3,
+      "speaker_id": 2
+    },
+    {
+      "word": "there.",
+      "start": 2.4,
+      "end": 2.8,
+      "speaker_id": 2
+    },
+    {
+      "word": "hmm",
+      "start": 3.85,
+      "end": 3.95,
+      "speaker_id": 2
+    }
+  ]
+}

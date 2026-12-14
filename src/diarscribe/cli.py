@@ -82,6 +82,22 @@ def build_parser() -> argparse.ArgumentParser:
         help="ASR model: ultra (default, Parakeet Ultra MLX), v3, or any mlx-audio Parakeet repo id",
     )
     p.add_argument(
+        "--mic",
+        default=None,
+        help="Optional local microphone track of a dual-track recording (ASR-only; same time base as input)",
+    )
+    p.add_argument(
+        "--mic-label",
+        default=None,
+        help='Speaker label for the --mic track (default: "Mic"); requires --mic',
+    )
+    p.add_argument(
+        "--echo-filter",
+        choices=("drop", "report", "off"),
+        default=None,
+        help="Remote-to-mic echo handling for --mic: drop (default), report, or off; requires --mic",
+    )
+    p.add_argument(
         "--overwrite",
         action="store_true",
         help="Allow overwriting an existing --output file",
@@ -171,10 +187,31 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"error: input file not found: {args.input}", file=sys.stderr)
         return 1
 
+    if args.mic is None:
+        if args.mic_label is not None or args.echo_filter is not None:
+            print("error: --mic-label / --echo-filter requires --mic", file=sys.stderr)
+            return 2
+    else:
+        if not os.path.isfile(args.mic):
+            print(f"error: mic file not found: {args.mic}", file=sys.stderr)
+            return 1
+        if _paths_alias(args.input, args.mic):
+            print(f"error: --mic must differ from input: {args.mic}", file=sys.stderr)
+            return 2
+        if args.mic_label is not None and not args.mic_label.strip():
+            print("error: --mic-label must not be empty", file=sys.stderr)
+            return 2
+
     if args.output:
         if _paths_alias(args.input, args.output):
             print(
                 f"error: refusing to overwrite input file: {args.output}",
+                file=sys.stderr,
+            )
+            return 2
+        if args.mic is not None and _paths_alias(args.mic, args.output):
+            print(
+                f"error: refusing to overwrite --mic file: {args.output}",
                 file=sys.stderr,
             )
             return 2
@@ -228,6 +265,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         context=args.context,
         names_path=args.names,
         quiet=args.quiet,
+        mic_path=args.mic,
+        mic_label=args.mic_label.strip() if args.mic_label is not None else "Mic",
+        echo_filter=args.echo_filter or "drop",
     )
 
     try:

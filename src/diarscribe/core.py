@@ -2,16 +2,26 @@
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
+from bisect import bisect_left, bisect_right
+from dataclasses import asdict, dataclass, field
 import json
 import math
-from typing import Any
+from typing import Any, Sequence
+import unicodedata
 
 
 @dataclass(frozen=True)
 class Speaker:
     id: int
     name: str
+    # Dual-track only ("remote" | "mic"); omitted from JSON when None (single-track parity).
+    track: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        d: dict[str, Any] = {"id": self.id, "name": self.name}
+        if self.track is not None:
+            d["track"] = self.track
+        return d
 
 
 @dataclass(frozen=True)
@@ -323,9 +333,348 @@ def format_json(result: TranscriptResult) -> str:
     """Format full transcript (meta, speakers, turns, segments, words) as JSON."""
     payload = {
         "meta": result.meta,
-        "speakers": [asdict(s) for s in result.speakers],
+        "speakers": [s.to_dict() for s in result.speakers],
         "turns": [asdict(t) for t in result.turns],
         "segments": result.segments,
         "words": [asdict(w) for w in result.words],
     }
     return json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
+
+
+# --------------------------------------------------------------------------------------------
+# Two-track (--mic) support: echo filtering (monotone-v1) and dual-track turn merging.
+# --------------------------------------------------------------------------------------------
+
+ECHO_ALGORITHM = "monotone-v1"
+_LAG_STEP_S = 0.1
+_MIN_BASELINE_DURATION_S = 10.0
+_EPS = 1e-9
+
+
+@dataclass(frozen=True)
+class EchoParams:
+    """Internal echo-filter parameters (recorded verbatim in JSON `meta.echo.params`)."""
+
+    tol_s: float = 0.30
+    min_run: int = 2
+    # Substitution bridging is parameterized but off by default (P-1 gate: real-call bridge
+    # precision 91.7% < 95%); pass EchoParams(max_bridge=2) to opt in.
+    max_bridge: int = 0
+    max_hit_gap_s: float = 1.5
+    baseline_shift_s: float = 30.0
+    lag_scan_s: float = 2.0
+    lag_warn_s: float = 0.3
+
+    def as_dict(self) -> dict[str, Any]:
+        return {"algorithm": ECHO_ALGORITHM, **asdict(self)}
+
+
+@dataclass(frozen=True)
+class EchoResult:
+    """Outcome of `filter_echo`.
+
+    flags: mic word index -> rule ("run" | "bridge").
+    pairs: monotone alignment chain as (mic index, remote index in start-sorted order).
+    raw_rate: flagged / mic words (None when there are no mic words).
+    baseline_rate: same filter against circularly shifted remote timestamps
+        (None when there are no mic words or duration < 10 s).
+    lag_s: shift (remote -> mic, seconds) maximizing candidate matches within ±lag_scan_s
+        (None when no candidate matches exist at any shift).
+    """
+
+    flags: dict[int, str]
+    pairs: list[tuple[int, int]] = field(default_factory=list)
+    raw_rate: float | None = None
+    baseline_rate: float | None = None
+    lag_s: float | None = None
+    lag_warning: bool = False
+
+
+def echo_key(word: str) -> str:
+    """Matching key: NFKC -> casefold -> strip Unicode punctuation (P*) -> trim."""
+    folded = unicodedata.normalize("NFKC", word).casefold()
+    stripped = "".join(ch for ch in folded if not unicodedata.category(ch).startswith("P"))
+    return stripped.strip()
+
+
+def _wse(w: Any) -> tuple[str, float, float]:
+    if isinstance(w, Word):
+        return w.word, float(w.start), float(w.end)
+    return str(w[0]), float(w[1]), float(w[2])
+
+
+class _MaxFenwick:
+    """Prefix-maximum Fenwick tree over 1-based positions (values are comparable tuples)."""
+
+    def __init__(self, n: int) -> None:
+        self.n = n
+        self.tree: list[Any] = [None] * (n + 1)
+
+    def update(self, pos: int, value: Any) -> None:
+        while pos <= self.n:
+            cur = self.tree[pos]
+            if cur is None or value > cur:
+                self.tree[pos] = value
+            pos += pos & -pos
+
+    def query(self, pos: int) -> Any:
+        best = None
+        while pos > 0:
+            cur = self.tree[pos]
+            if cur is not None and (best is None or cur > best):
+                best = cur
+            pos -= pos & -pos
+        return best
+
+
+def _candidates(
+    mic: list[tuple[str, float, float]],
+    mic_keys: list[str],
+    r_starts: list[float],
+    r_keys: list[str],
+    tol: float,
+    shift: float = 0.0,
+) -> list[tuple[int, int, float]]:
+    """All (i, j, |dt|) with equal non-empty key and |remote_start + shift - mic_start| <= tol."""
+    out: list[tuple[int, int, float]] = []
+    for i, (_, ms, _) in enumerate(mic):
+        key = mic_keys[i]
+        if not key:
+            continue
+        lo = bisect_left(r_starts, ms - shift - tol - _EPS)
+        hi = bisect_right(r_starts, ms - shift + tol + _EPS)
+        for j in range(lo, hi):
+            if r_keys[j] == key:
+                out.append((i, j, abs(r_starts[j] + shift - ms)))
+    return out
+
+
+def _monotone_chain(cands: list[tuple[int, int, float]], n_remote: int) -> list[tuple[int, int]]:
+    """Maximum-length strictly monotone chain (Fenwick sparse DP).
+
+    Selection order (applied to each candidate's best predecessor and to the chain end):
+    (1) maximum length, (2) minimum summed |dt| in integer microseconds, (3) earliest final
+    (mic i, remote j) pair. Distinct candidates never tie on this tuple -> deterministic.
+    """
+    if not cands:
+        return []
+    fw = _MaxFenwick(n_remote)
+    # dp entry per candidate: (length, -sum_us, -i, -j, idx); larger is better.
+    pred: list[int | None] = [None] * len(cands)
+    score: list[tuple[int, int, int, int, int]] = [None] * len(cands)  # type: ignore[list-item]
+    order = sorted(range(len(cands)), key=lambda k: (cands[k][0], cands[k][1]))
+    pos = 0
+    while pos < len(order):
+        i = cands[order[pos]][0]
+        group = []
+        while pos < len(order) and cands[order[pos]][0] == i:
+            group.append(order[pos])
+            pos += 1
+        for k in group:
+            _, j, dt = cands[k]
+            dt_us = int(round(dt * 1e6))
+            best = fw.query(j)  # strictly smaller remote index (positions are j + 1)
+            if best is None:
+                score[k] = (1, -dt_us, -i, -j, k)
+            else:
+                score[k] = (best[0] + 1, best[1] - dt_us, -i, -j, k)
+                pred[k] = best[4]
+        for k in group:  # insert after the whole group -> strictly increasing mic index
+            fw.update(cands[k][1] + 1, score[k])
+    end = max(range(len(cands)), key=lambda k: score[k][:4])
+    chain: list[tuple[int, int]] = []
+    cur: int | None = end
+    while cur is not None:
+        chain.append((cands[cur][0], cands[cur][1]))
+        cur = pred[cur]
+    chain.reverse()
+    return chain
+
+
+def _flags_from_chain(
+    chain: list[tuple[int, int]],
+    mic: list[tuple[str, float, float]],
+    params: EchoParams,
+) -> dict[int, str]:
+    runs: list[list[tuple[int, int]]] = []
+    for pair in chain:
+        if runs:
+            pi, _ = runs[-1][-1]
+            ni = pair[0]
+            if (ni - pi - 1) > params.max_bridge or (
+                mic[ni][1] - mic[pi][2] > params.max_hit_gap_s + _EPS
+            ):
+                runs.append([pair])
+                continue
+            runs[-1].append(pair)
+        else:
+            runs.append([pair])
+    flags: dict[int, str] = {}
+    for run in runs:
+        if len(run) < params.min_run:
+            continue
+        for i, _ in run:
+            flags[i] = "run"
+        for (p, hp), (q, hq) in zip(run, run[1:]):
+            gap = q - p - 1
+            if 0 < gap <= (hq - hp - 1):
+                for b in range(p + 1, q):
+                    flags[b] = "bridge"
+    return flags
+
+
+def _align(
+    mic: list[tuple[str, float, float]],
+    mic_keys: list[str],
+    remote: list[tuple[str, float, float]],
+    params: EchoParams,
+) -> tuple[list[tuple[int, int]], dict[int, str]]:
+    rs = sorted(remote, key=lambda w: w[1])
+    r_starts = [w[1] for w in rs]
+    r_keys = [echo_key(w[0]) for w in rs]
+    cands = _candidates(mic, mic_keys, r_starts, r_keys, params.tol_s)
+    chain = _monotone_chain(cands, len(rs))
+    return chain, _flags_from_chain(chain, mic, params)
+
+
+def filter_echo(
+    mic_words: Sequence[Any],
+    remote_words: Sequence[Any],
+    duration: float,
+    params: EchoParams | None = None,
+) -> EchoResult:
+    """Detect remote->mic echo in mic words via time-windowed monotone alignment (monotone-v1).
+
+    Words are (word, start, end) tuples or `Word` objects. Mic words must be in chronological
+    (stable start-sorted) order: callers sort ASR output first because chunk stitching can emit
+    backward starts, and `flags`/`pairs` index into that order. Remote words are start-sorted
+    internally. Inputs are never mutated.
+    """
+    prm = params or EchoParams()
+    mic = [_wse(w) for w in mic_words]
+    remote = [_wse(w) for w in remote_words]
+    mic_keys = [echo_key(w[0]) for w in mic]
+
+    chain, flags = _align(mic, mic_keys, remote, prm)
+    raw_rate = len(flags) / len(mic) if mic else None
+
+    baseline: float | None = None
+    if mic and duration >= _MIN_BASELINE_DURATION_S:
+        shift = min(prm.baseline_shift_s, duration / 2.0)
+        shifted = [
+            (w, (s + shift) % duration, (e + shift) % duration) for (w, s, e) in remote
+        ]
+        _, bflags = _align(mic, mic_keys, shifted, prm)
+        baseline = len(bflags) / len(mic)
+
+    lag_s: float | None = None
+    if mic and remote:
+        rs = sorted(remote, key=lambda w: w[1])
+        r_starts = [w[1] for w in rs]
+        r_keys = [echo_key(w[0]) for w in rs]
+        steps = int(round(prm.lag_scan_s / _LAG_STEP_S))
+        best: tuple[int, int, int] | None = None
+        for k in range(-steps, steps + 1):
+            shift = round(k * _LAG_STEP_S, 10)
+            cands = _candidates(mic, mic_keys, r_starts, r_keys, prm.tol_s, shift=shift)
+            sum_us = sum(int(round(c[2] * 1e6)) for c in cands)
+            cand_score = (len(cands), -sum_us, -abs(k))
+            if cands and (best is None or cand_score > best[:3]):
+                best = (*cand_score, k)  # type: ignore[assignment]
+        if best is not None:
+            lag_s = round(best[3] * _LAG_STEP_S, 3)
+    lag_warning = lag_s is not None and abs(lag_s) > prm.lag_warn_s + _EPS
+
+    return EchoResult(
+        flags=flags,
+        pairs=chain,
+        raw_rate=raw_rate,
+        baseline_rate=baseline,
+        lag_s=lag_s,
+        lag_warning=lag_warning,
+    )
+
+
+def _speaker_label(spk: int | None, names: dict[int, str]) -> str:
+    return names.get(spk, f"Speaker {spk}") if spk is not None else "Unknown"
+
+
+def chronological(words: Sequence[Any]) -> list[Any]:
+    """Stable sort by start time (Word or (word, start, end)); repairs chunk-boundary inversions."""
+    return sorted(words, key=lambda w: _wse(w)[1])
+
+
+def _track_turns(words: list[Word], names: dict[int, str], gap_s: float) -> list[Turn]:
+    """Group consecutive same-speaker words of one track (chronological view), also creating a
+    candidate boundary on pauses > gap_s (tolerance-aware for ms-rounded timestamps).
+
+    Turn end is the max end over its words (word ends can overrun later words' ends).
+    """
+    turns: list[Turn] = []
+    cur: list[Word] = []
+    cur_end = 0.0
+
+    def flush() -> None:
+        if cur:
+            spk = cur[0].speaker_id
+            turns.append(
+                Turn(
+                    speaker_id=spk,
+                    speaker=_speaker_label(spk, names),
+                    start=cur[0].start,
+                    end=cur_end,
+                    text=" ".join(w.word for w in cur),
+                )
+            )
+
+    for w in chronological(words):
+        if cur and (w.speaker_id != cur[-1].speaker_id or w.start - cur_end > gap_s + _EPS):
+            flush()
+            cur = []
+        if not cur:
+            cur_end = w.end
+        cur.append(w)
+        cur_end = max(cur_end, w.end)
+    flush()
+    return turns
+
+
+def merge_dual_track_turns(
+    remote_words: list[Word],
+    mic_words: list[Word],
+    names: dict[int, str],
+    gap_s: float = 1.5,
+) -> list[Turn]:
+    """Chronological dual-track turns.
+
+    Builds each track's turns from a chronological (stable start-sorted) view, with candidate
+    boundaries on pauses > gap_s; stable-merges by start (remote first on equal start), then
+    coalesces consecutive turns with identical speaker_id (end = max of constituent ends).
+    Single-track `group_turns` is intentionally left untouched.
+    """
+    tagged = [(t.start, 0, k, t) for k, t in enumerate(_track_turns(remote_words, names, gap_s))]
+    tagged += [(t.start, 1, k, t) for k, t in enumerate(_track_turns(mic_words, names, gap_s))]
+    tagged.sort(key=lambda x: x[:3])
+    merged: list[Turn] = []
+    for *_, t in tagged:
+        if merged and merged[-1].speaker_id == t.speaker_id:
+            prev = merged[-1]
+            merged[-1] = Turn(
+                speaker_id=prev.speaker_id,
+                speaker=prev.speaker,
+                start=prev.start,
+                end=max(prev.end, t.end),
+                text=f"{prev.text} {t.text}",
+            )
+        else:
+            merged.append(t)
+    return merged
+
+
+def merge_dual_track_words(remote_words: list[Word], mic_words: list[Word]) -> list[Word]:
+    """Chronological merge of both tracks' words (stable sort by start; remote first on equal
+    start). Chunk-boundary start inversions within a track are thereby sorted too."""
+    tagged = [(w.start, 0, k, w) for k, w in enumerate(remote_words)]
+    tagged += [(w.start, 1, k, w) for k, w in enumerate(mic_words)]
+    tagged.sort(key=lambda x: x[:3])
+    return [w for *_, w in tagged]

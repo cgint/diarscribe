@@ -22,7 +22,7 @@ cd diarscribe
 uv run diarscribe --help
 ```
 
-> First run downloads ~1.5 GB of MLX model weights from Hugging Face into your local cache. For strictly offline runs using cached weights (skipping Hugging Face hub checks), set `HF_HUB_OFFLINE=1`:
+> First run downloads ~1.5 GB of MLX model weights from Hugging Face into your local cache (typically ~75 s on a fast connection, before any transcription starts). For strictly offline runs using cached weights (skipping Hugging Face hub checks), set `HF_HUB_OFFLINE=1`:
 > ```bash
 > HF_HUB_OFFLINE=1 diarscribe meeting.m4a
 > ```
@@ -42,7 +42,26 @@ diarscribe meeting.m4a --format txt --names names.json
 
 # Transcribe a slice (automatically uses 300 s of surrounding audio for diarization context)
 diarscribe meeting.m4a --start 10:30 --end 12:00 -o clip.md
+
+# Dual-track recording (remote system audio + local microphone), remote-to-mic echo dropped
+diarscribe system.wav --mic microphone.wav --mic-label "Christian" -o call.md
 ```
+
+### Dual-track recordings (`--mic`)
+
+Call recorders such as Hex, OBS, Loopback/BlackHole, or Zoom local dual-track save the **remote** audio (`system.wav`) and your **local microphone** (`microphone.wav`) as two time-aligned files. Pass the remote track as `input` and the mic track via `--mic`:
+
+- The ASR model is loaded **once** and transcribes both tracks; **only the remote track is diarized** (remote speakers `1..N`).
+- All mic words go to one extra speaker `N+1` labelled `--mic-label` (default `Mic`). `--names` only renames remote speakers `1..N`.
+- `--start` / `--end` slice **both** tracks identically; `--context` applies to remote diarization only. If the slice lies past the end of the mic file only, a warning is printed and the mic is treated as empty.
+- Remote speech that leaks into the mic ("echo") is detected by a deterministic time-windowed monotone word alignment (`monotone-v1`, ±0.3 s tolerance, runs of ≥ 2 consecutive matching words; isolated backchannels like `Ja` / `Mhm` are never dropped). Bridging short misheard substitutions inside a run is implemented but **off by default** (`meta.echo.params.max_bridge: 0`), because a real-call spot-check measured only 91.7% bridge precision. Genuine mic speech that repeats the remote's exact words at the same time is indistinguishable from echo. `--echo-filter`:
+  - `drop` (default): removes echo words from `words`/`turns`; every dropped word is listed in JSON `meta.echo.dropped`.
+  - `report`: keeps every mic word; flagged words are listed in `meta.echo.flagged` (`index` into the final `words` array).
+  - `off`: no echo analysis; `meta.echo` is absent.
+- A stderr summary reports the echo rate against a circular-shift baseline (chance level; `null` for clips under 10 s). If the shift that maximizes candidate word matches (a diagnostic over a ±2 s scan, not a measured audio delay) is more than 0.3 s from zero, a warning is printed (v1 does not auto-compensate).
+- Turns from both tracks are merged chronologically. Pauses > 1.5 s within a track create *candidate* turn boundaries so a long remote span cannot swallow a mic interjection; adjacent same-speaker turns are coalesced again when no other turn separates them. Out-of-order word timestamps at ASR chunk boundaries are sorted before echo matching and turn building.
+
+Dual-track JSON adds `speakers[].track` (`"remote"` / `"mic"`), `meta.tracks`, `meta.window`, and `meta.echo`. Without `--mic`, output is unchanged (no `track` key, no extra `meta` keys).
 
 ### Options
 
@@ -56,6 +75,9 @@ diarscribe meeting.m4a --start 10:30 --end 12:00 -o clip.md
 | `--context SECONDS` | `300` (slice) / `0` (full) | Extra audio before/after a slice for diarization |
 | `--min-speaker-seconds FLOAT` | `1.0` | Drop spurious speakers shorter than this |
 | `--asr MODEL` | `ultra` | `ultra`, `v3`, or any `mlx-audio` Parakeet repo ID |
+| `--mic PATH` | — | Local microphone track of a dual-track recording (ASR-only, speaker `N+1`) |
+| `--mic-label NAME` | `Mic` | Speaker label for the `--mic` track (requires `--mic`) |
+| `--echo-filter {drop,report,off}` | `drop` | Remote-to-mic echo handling (requires `--mic`) |
 | `--overwrite` | off | Allow overwriting an existing `-o` file (otherwise exits `5`) |
 | `-q, --quiet` | off | Suppress progress output on stderr |
 
@@ -75,8 +97,8 @@ diarscribe meeting.m4a --start 10:30 --end 12:00 -o clip.md
 | Code | Meaning |
 |---|---|
 | `0` | Success |
-| `1` | Input file or `--names` file not found |
-| `2` | Invalid arguments, invalid `--names` JSON, or `-o` aliases input |
+| `1` | Input, `--mic`, or `--names` file not found |
+| `2` | Invalid arguments, invalid `--names` JSON, `-o` aliases input or `--mic`, `--mic` aliases input, empty `--mic-label`, or `--mic-label` / `--echo-filter` without `--mic` |
 | `4` | Audio conversion, inference, or output write error |
 | `5` | Output file already exists (without `--overwrite`) |
 
@@ -93,6 +115,7 @@ diarscribe meeting.m4a --start 10:30 --end 12:00 -o clip.md
 - **Up to 8 speakers** (Nemotron-3-Diarization limit); labels are `Speaker 1..N` by first appearance unless `--names` is given.
 - **Sliced runs (`--start` / `--end`):** timestamps and speaker numbers (`Speaker 1..N`) are excerpt-relative, and `--min-speaker-seconds` measures total speech inside the excerpt (so speaker order or visibility can differ across slices).
 - **Overlapping speech:** each word is assigned to one speaker (previous speaker wins ties).
+- **`--mic` is single-speaker in v1:** all voices on the mic track map to one speaker (`N+1`); the mic track is not diarized. Echo filtering is remote → mic only, and assumes both files share the same time base (`meta.tracks[].offset_s` is always `0.0`).
 
 ## Development
 

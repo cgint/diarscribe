@@ -262,3 +262,127 @@ def test_empty_transcript_formatters():
     assert format_markdown(empty) == ""
     assert format_text(empty) == ""
     assert json.loads(format_json(empty))["turns"] == []
+
+
+# --- ISC-19: --mic pre-flight validation --------------------------------------------------------
+
+
+def _mk_inputs(tmp_path: Path) -> tuple[Path, Path]:
+    src = tmp_path / "system.wav"
+    src.write_bytes(b"REMOTE_AUDIO")
+    mic = tmp_path / "microphone.wav"
+    mic.write_bytes(b"MIC_AUDIO")
+    return src, mic
+
+
+def test_cli_missing_mic_exits_1_before_output_checks(tmp_path, capsys):
+    src, _ = _mk_inputs(tmp_path)
+    existing = tmp_path / "out.md"
+    existing.write_text("KEEP", encoding="utf-8")
+    with patch("diarscribe.cli.run_pipeline") as mock_pipe:
+        rc = main([str(src), "--mic", str(tmp_path / "nope.wav"), "-o", str(existing)])
+    assert rc == 1  # not 5 (existing -o) -> mic check happens first
+    mock_pipe.assert_not_called()
+    assert "mic file not found" in capsys.readouterr().err.lower()
+
+
+def test_cli_output_aliasing_mic_exits_2_even_with_overwrite(tmp_path, capsys):
+    src, mic = _mk_inputs(tmp_path)
+    sym = tmp_path / "mic_symlink.wav"
+    sym.symlink_to(mic)
+    hard = tmp_path / "mic_hardlink.wav"
+    os.link(mic, hard)
+    for target in (mic, sym, hard):
+        with patch("diarscribe.cli.run_pipeline") as mock_pipe:
+            rc = main([str(src), "--mic", str(mic), "-o", str(target), "--overwrite"])
+        assert rc == 2, target
+        mock_pipe.assert_not_called()
+        assert mic.read_bytes() == b"MIC_AUDIO"
+        assert "refusing to overwrite --mic" in capsys.readouterr().err.lower()
+
+
+def test_cli_mic_aliasing_input_exits_2(tmp_path, capsys):
+    src, _ = _mk_inputs(tmp_path)
+    sym = tmp_path / "input_symlink.wav"
+    sym.symlink_to(src)
+    for alias in (src, sym):
+        with patch("diarscribe.cli.run_pipeline") as mock_pipe:
+            assert main([str(src), "--mic", str(alias)]) == 2
+        mock_pipe.assert_not_called()
+        assert "--mic must differ from input" in capsys.readouterr().err.lower()
+
+
+@pytest.mark.parametrize("label", ["", "   ", "\t"])
+def test_cli_empty_mic_label_exits_2(tmp_path, label, capsys):
+    src, mic = _mk_inputs(tmp_path)
+    with patch("diarscribe.cli.run_pipeline") as mock_pipe:
+        assert main([str(src), "--mic", str(mic), "--mic-label", label]) == 2
+    mock_pipe.assert_not_called()
+    assert "--mic-label" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "extra", [["--mic-label", "Me"], ["--echo-filter", "report"], ["--echo-filter", "off"]]
+)
+def test_cli_mic_options_without_mic_exit_2(tmp_path, extra, capsys):
+    src, _ = _mk_inputs(tmp_path)
+    with patch("diarscribe.cli.run_pipeline") as mock_pipe:
+        assert main([str(src), *extra]) == 2
+    mock_pipe.assert_not_called()
+    assert "requires --mic" in capsys.readouterr().err
+
+
+def test_cli_invalid_echo_filter_choice_exits_2(tmp_path):
+    src, mic = _mk_inputs(tmp_path)
+    with pytest.raises(SystemExit) as exc:
+        main([str(src), "--mic", str(mic), "--echo-filter", "maybe"])
+    assert exc.value.code == 2
+
+
+def test_cli_mic_defaults_and_explicit_values_reach_pipeline(tmp_path):
+    src, mic = _mk_inputs(tmp_path)
+    with patch("diarscribe.cli.run_pipeline", return_value=_fake_result()) as mock_pipe:
+        assert main([str(src), "--mic", str(mic), "-q"]) == 0
+    cfg = mock_pipe.call_args.args[1]
+    assert (cfg.mic_path, cfg.mic_label, cfg.echo_filter) == (str(mic), "Mic", "drop")
+
+    with patch("diarscribe.cli.run_pipeline", return_value=_fake_result()) as mock_pipe:
+        rc = main([str(src), "--mic", str(mic), "--mic-label", "Christian", "--echo-filter", "report", "-q"])
+    assert rc == 0
+    cfg = mock_pipe.call_args.args[1]
+    assert (cfg.mic_label, cfg.echo_filter) == ("Christian", "report")
+
+    with patch("diarscribe.cli.run_pipeline", return_value=_fake_result()) as mock_pipe:
+        assert main([str(src), "-q"]) == 0
+    cfg = mock_pipe.call_args.args[1]
+    assert cfg.mic_path is None
+
+
+def test_cli_mic_only_past_eof_exits_0_remote_past_eof_exits_4(tmp_path, capsys):
+    remote = tmp_path / "remote.wav"
+    mic = tmp_path / "mic.wav"
+    _write_sine_wav(remote, seconds=3.0, rate=16000)
+    _write_sine_wav(mic, seconds=0.5, rate=16000)
+
+    def fake_multi(wav_paths, *_a):
+        return [[("hallo", 0.1, 0.3)] for _ in wav_paths], 0.1
+
+    def fake_dia(*_a):
+        import numpy as np
+
+        return [{"s": 0.0, "e": 3.0, "spk": 0}], np.zeros((300, 1)), 0.01, 0.1
+
+    with (
+        patch("diarscribe.pipeline._run_asr_multi", side_effect=fake_multi),
+        patch("diarscribe.pipeline._run_diarization", side_effect=fake_dia),
+    ):
+        out = tmp_path / "out.json"
+        rc = main([str(remote), "--mic", str(mic), "--start", "1", "--end", "2", "-o", str(out), "-q"])
+        assert rc == 0
+        data = json.loads(out.read_text(encoding="utf-8"))
+        assert data["speakers"][-1] == {"id": 2, "name": "Mic", "track": "mic"}
+        assert data["meta"]["echo"]["mic_words"] == 0
+        assert "warning" in capsys.readouterr().err.lower()
+
+        rc = main([str(remote), "--mic", str(mic), "--start", "10", "--end", "12", "-q"])
+        assert rc == 4

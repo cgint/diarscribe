@@ -19,3 +19,6 @@ build/
 *.webm
 *.mkv
 *.mov
+
+# Real-meeting echo calibration data stays local-only (ISC-20 / P-4)
+calibration-local/
