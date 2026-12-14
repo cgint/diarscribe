@@ -58,6 +58,7 @@ Call recorders such as Hex, OBS, Loopback/BlackHole, or Zoom local dual-track sa
   - `drop` (default): removes echo words from `words`/`turns`; every dropped word is listed in JSON `meta.echo.dropped`.
   - `report`: keeps every mic word; flagged words are listed in `meta.echo.flagged` (`index` into the final `words` array).
   - `off`: no echo analysis; `meta.echo` is absent.
+- **Known v1 tradeoff (precision-first):** because bridging is off (`max_bridge=0`), genuine overlapping speech and isolated backchannels are preserved, while heavily garbled/misheard echo bursts (transcribed as different words from the remote track) can remain on the mic track.
 - A stderr summary reports the echo rate against a circular-shift baseline (chance level; `null` for clips under 10 s). If the shift that maximizes candidate word matches (a diagnostic over a ±2 s scan, not a measured audio delay) is more than 0.3 s from zero, a warning is printed (v1 does not auto-compensate).
 - Turns from both tracks are merged chronologically. Pauses > 1.5 s within a track create *candidate* turn boundaries so a long remote span cannot swallow a mic interjection; adjacent same-speaker turns are coalesced again when no other turn separates them. Out-of-order word timestamps at ASR chunk boundaries are sorted before echo matching and turn building.
 
@@ -115,7 +116,7 @@ Dual-track JSON adds `speakers[].track` (`"remote"` / `"mic"`), `meta.tracks`, `
 - **Up to 8 speakers** (Nemotron-3-Diarization limit); labels are `Speaker 1..N` by first appearance unless `--names` is given.
 - **Sliced runs (`--start` / `--end`):** timestamps and speaker numbers (`Speaker 1..N`) are excerpt-relative, and `--min-speaker-seconds` measures total speech inside the excerpt (so speaker order or visibility can differ across slices).
 - **Overlapping speech:** each word is assigned to one speaker (previous speaker wins ties).
-- **`--mic` is single-speaker in v1:** all voices on the mic track map to one speaker (`N+1`); the mic track is not diarized. Echo filtering is remote → mic only, and assumes both files share the same time base (`meta.tracks[].offset_s` is always `0.0`).
+- **`--mic` is single-speaker in v1:** all voices on the mic track map to one speaker (`N+1`); the mic track is not diarized. Echo filtering is remote → mic only, and assumes both files share the same time base (`meta.tracks[].offset_s` is the track-to-track sync offset, always `0.0` in v1; it is distinct from `meta.window`, which records the `--start`/`--end` slice window).
 
 ## Development
 
