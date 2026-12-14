@@ -9,7 +9,7 @@ Dual-track recordings (remote `system.wav` + local `microphone.wav`) are first-c
 
 ## Out of Scope
 - Recorder-specific discovery (e.g. Hex meeting folder lookup) — belongs in caller adapters.
-- Downstream pipeline formats (e.g. `meeting-postprocessing` `### **HH:MM:SS**` headers) — `diarscribe` emits `md`, `txt`, and `json`.
+- Downstream pipeline formats (e.g. downstream adapters expecting `### **HH:MM:SS**` headers) — `diarscribe` emits `md`, `txt`, and `json`.
 - Automatic speaker-name guessing from dialogue text — explicit `--names` already exists.
 - `--num-speakers` post-hoc speaker merging — Nemotron-3-Diarization has a fixed 8-speaker output head; heuristic merging risks fusing real speakers.
 - Multi-person mic diarization (`--diarize-mic`, `--mic-names`) — v1 maps all local voices to one mic speaker `N+1`; schema reserves `N+1..N+M` (additive v2).
@@ -205,5 +205,5 @@ Dual-track recordings (remote `system.wav` + local `microphone.wav`) are first-c
 ## Decisions
 - **Baseline ISA bootstrapped** — Christian (repo owner), commit `ad9debc`, 2026-12-14. Reviewed with Opus 5.5 and GPT-6.2 Sol against `README.md`, `src/diarscribe/`, and `tests/` (48/48 passing).
 - **Two-track `--mic` + echo filtering (Anti-4..8, ISC-13..20) approved** — Christian (repo owner), 2026-12-14. Maintainer decisions P-1..P-5 (default `drop`; remote `1..N` / mic `N+1` with `speakers[].track` in dual-track only; time-windowed `monotone-v1` alignment + substitution bridge; synthetic-only committed fixtures; tail-chunk casing parked) are recorded in `docs/isa-proposals/2026-12-14-two-track-mic-echo.md`.
-- **P-1 closed: substitution bridging off by default (`max_bridge = 0`)** — 2026-12-14. Local real-call spot-check (private Hex calls, `calibration-local/`): bridge precision 91.7% (177/193 clear echo, 16 unresolved) < 0.95 gate; run precision 50/50 sampled with circular baselines 0.159% / 0.021%; Meta call 43:19 / 53:19 / 55:22 overlaps survived intact. `--echo-filter drop` stays the default; the `bridge` rule stays parameterized and unit-tested (`EchoParams(max_bridge=2)`).
+- **P-1 closed: substitution bridging off by default (`max_bridge = 0`)** — 2026-12-14. Local real-call spot-check (private Hex calls, `calibration-local/`): bridge precision 91.7% (177/193 clear echo, 16 unresolved) < 0.95 gate; run precision 50/50 sampled with circular baselines 0.159% / 0.021%; annotated overlapping-speech segments in the 16%-echo dual-track call survived intact. `--echo-filter drop` stays the default; the `bridge` rule stays parameterized and unit-tested (`EchoParams(max_bridge=2)`).
 - **Chunk-boundary ordering** — 2026-12-14 (GPT-6.2 Sol review). The pinned `mlx-audio` stitcher can emit backward word starts across chunks; dual-track stable-sorts mic words by `start` before echo matching and builds turns from chronological per-track views (turn `end` = max word `end`). Single-track `group_turns` is untouched (Anti-6).

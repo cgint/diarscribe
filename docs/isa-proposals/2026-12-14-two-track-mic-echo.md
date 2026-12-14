@@ -5,7 +5,7 @@
 **Base ISA:** `ISA.md` (baseline at `49052fb` / `ad9debc`)
 **Consulted:**
 - Peer & architecture review: Opus 5.5 (×3), GPT-6.2 Sol (×2), Sonnet 5.5 (sanity review)
-- Out-of-the-box stakeholders: Product Factory thread (45%-echo Hex call), Meta thread (16%-echo Hex call)
+- Out-of-the-box stakeholders: 45%-echo consumer (Hex call), 16%-echo consumer (Hex call)
 
 ## Motivation
 Dual-track call recorders (Hex, OBS, Loopback/BlackHole, Zoom local dual-track) record remote audio (`system.wav`) and local mic (`microphone.wav`) as two time-aligned files. Today, users must import private `diarscribe.pipeline._run_asr` and maintain ad-hoc merge/echo-filter scripts to handle 16–45% speaker-to-mic bleed.
@@ -14,7 +14,7 @@ Dual-track call recorders (Hex, OBS, Loopback/BlackHole, Zoom local dual-track) 
 
 | ID | Decision | Rationale |
 |---|---|---|
-| **P-1** | Default `--echo-filter` is **`drop`** (with stderr count + `--echo-filter report` hint and full JSON audit trail in `meta.echo.dropped`). Pre-release spot-check on the 193 bridge drops of the 45%-echo call + Meta call 43:19/53:19/55:22 lines; if bridge precision < 0.95, disable bridging by default rather than reverting to `report`. **Outcome:** bridge precision 91.7% (177/193 clear echo, 16 unresolved) < 0.95 → default `max_bridge = 0` (bridge rule kept, parameterized and unit-tested); run precision 50/50 sampled; Meta 43:19/53:19/55:22 overlaps intact. | Empirical circular baseline on the 59-min call is `0.17%`; `report` default would force nearly every user to re-run the ~60 s MLX pass. JSON `meta.echo.dropped` loses nothing. |
+| **P-1** | Default `--echo-filter` is **`drop`** (with stderr count + `--echo-filter report` hint and full JSON audit trail in `meta.echo.dropped`). Pre-release spot-check on the 193 bridge drops of the 45%-echo call + annotated overlapping-speech segments of the 16%-echo dual-track call; if bridge precision < 0.95, disable bridging by default rather than reverting to `report`. **Outcome:** bridge precision 91.7% (177/193 clear echo, 16 unresolved) < 0.95 → default `max_bridge = 0` (bridge rule kept, parameterized and unit-tested); run precision 50/50 sampled; annotated overlapping-speech segments intact. | Empirical circular baseline on the 59-min call is `0.17%`; `report` default would force nearly every user to re-run the ~60 s MLX pass. JSON `meta.echo.dropped` loses nothing. |
 | **P-2** | **Future-proof speaker IDs (Path A):** remote `1..N`, mic `N+1..N+M` (`M=1` in v1, default `--mic-label "Mic"`), `speakers[].track` (`"remote" | "mic"`) emitted in dual-track mode only; `meta.speakers == len(speakers)`; `--names` stays strictly remote `1..N`. | Eliminates the `speaker_id: 0` "1 mic = 1 person" bottleneck so conference-room `--diarize-mic` (`M>1`) adds later with **zero schema break**, while preserving single-track `Anti-6` / `Anti-7` parity. |
 | **P-3** | **Time-windowed monotone alignment + substitution-bridge** (`algorithm: "monotone-v1"`, no density window, no greedy Step-1). | Unanimous rejection of ±3 s / 30% density window. Time-windowed monotone DP prevents repeated words (`"und"`, `"ja"`, `"the"`) from crossing indices, protects overlapping speech & isolated backchannels, and runs in 19 ms on a 59-min call. |
 | **P-4** | **Synthetic fixtures committed only**; real-meeting calibration data stays **local-only & gitignored** (no hashed-token fixtures in git). | Unanimous privacy consensus: token hashes leak via dictionary + sequence/timing attacks. |
